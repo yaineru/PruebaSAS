@@ -19,7 +19,11 @@ import { Loader, FileText, CheckCircle, AlertCircle, ImageIcon, Plus, Trash2, Cl
 import { useConnectivity } from "@/lib/offline/connectivity";
 import { useOffline } from "@/components/offline-provider";
 import { getOfflineDb, type QueueFile } from "@/lib/offline/db";
-import { hasPendingEvidenceUploads, selectEvidencePhotosToSubmit } from "@/lib/reports/technical-evidence";
+import {
+  hasPendingEvidenceUploads,
+  requiresOfflineQueue,
+  selectEvidencePhotosToSubmit,
+} from "@/lib/reports/technical-evidence";
 import { NameReportModal } from "@/components/name-report-modal";
 
 type Props = {
@@ -70,7 +74,16 @@ const EVIDENCE_TYPE_LABELS: Record<EvidenceType, string> = {
   EVIDENCE: "Evidencia",
 };
 
-const MAX_EVIDENCE_MB = 8;
+// Tope del archivo ORIGINAL que sale de la cámara, antes de comprimir. No es
+// el tamaño con el que la foto viaja ni con el que se guarda: a Storage
+// siempre llega la versión reducida a 1280px que produce
+// compressImageForUpload (~190 KB), sin importar cuán grande venga el
+// original. Por eso el límite es alto: con 8 MB, un celular de 48 MP - hoy
+// normales en gama media - veía su foto rechazada con "supera el tamaño
+// máximo" aunque la app la fuera a reducir a 190 KB de todas formas. Lo que
+// este número protege es la memoria del dispositivo al decodificar la imagen
+// (createImageBitmap), no el espacio en el servidor.
+const MAX_EVIDENCE_MB = 25;
 // Antes eran "6 pares" (Antes+Después) = 12 fotos como tope real. Ahora que
 // cada foto es independiente (no forma parejas), el tope se expresa
 // directamente en fotos individuales mantiene el mismo máximo real de 12.
@@ -117,14 +130,24 @@ const SIGNATURE_FIELD_NAMES = [
  * server-side sharp pipeline that already compresses asset gallery photos
  * (lib/actions/asset-images.ts) - camera-resolution originals (often 3-8MB)
  * were going to Storage untouched. Re-encoding client-side via Canvas before
- * upload mirrors that same server-side treatment (resize to fit 1600px,
- * re-encode as WebP) without adding a server round trip.
+ * upload mirrors that same server-side treatment without adding a server
+ * round trip.
+ *
+ * El tope es 1280px / calidad 0.75, no 1600px / 0.82 como antes, porque los
+ * píxeles extra no llegaban a ninguna parte: el PDF - que es el entregable
+ * real - reescala toda imagen incrustada a 1000px como máximo
+ * (compressForEmbedding en lib/reports/generators.ts), así que lo que se
+ * guardaba por encima de eso solo servía para ver la foto con zoom en
+ * pantalla. Medido sobre una foto de 12 MP con detalle en todas las escalas:
+ * 399 KB -> 193 KB por foto en Storage (-52%), mientras la copia dentro del
+ * PDF queda igual (171 KB -> 163 KB). Con el plan gratuito de Supabase (1 GB
+ * de Storage) eso es la diferencia entre ~300 y ~600 informes de 6 fotos.
  */
 async function compressImageForUpload(file: File): Promise<File> {
   if (typeof document === "undefined") return file;
   try {
     const bitmap = await createImageBitmap(file);
-    const scale = Math.min(1, 1600 / Math.max(bitmap.width, bitmap.height));
+    const scale = Math.min(1, 1280 / Math.max(bitmap.width, bitmap.height));
     const width = Math.round(bitmap.width * scale);
     const height = Math.round(bitmap.height * scale);
     const canvas = document.createElement("canvas");
@@ -133,7 +156,7 @@ async function compressImageForUpload(file: File): Promise<File> {
     const ctx = canvas.getContext("2d");
     if (!ctx) return file;
     ctx.drawImage(bitmap, 0, 0, width, height);
-    const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, "image/webp", 0.82));
+    const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, "image/webp", 0.75));
     if (!blob || blob.size >= file.size) return file;
     return new File([blob], file.name.replace(/\.[^.]+$/, "") + ".webp", { type: "image/webp" });
   } catch {
@@ -172,6 +195,11 @@ function EvidencePicker({
   const [preview, setPreview] = useState<string | null>(null);
   const [uploading, setUploading] = useState(false);
   const [uploadError, setUploadError] = useState<string | null>(null);
+  // La foto terminó guardada en el dispositivo en vez de subida. No es lo
+  // mismo que el prop `offline`: también pasa cuando la app CREÍA que había
+  // conexión y la subida falló igual (ver handleSelect), que es justo el caso
+  // que más ocurre en obra.
+  const [savedLocally, setSavedLocally] = useState(false);
   const supabase = createClient();
 
   const validate = (file: File): string | null => {
@@ -184,6 +212,28 @@ function EvidencePicker({
     return null;
   };
 
+  // Sube la foto al bucket privado "reports" y devuelve su URL firmada, o
+  // null si la red no dio. Separado de handleSelect para poder reintentar sin
+  // duplicar el código, y porque un fallo acá NO es un error del usuario: es
+  // la señal de que hay que guardar la foto en el dispositivo.
+  const uploadToStorage = async (uploadFile: File): Promise<string | null> => {
+    try {
+      const ext = uploadFile.type === "image/png" ? "png" : uploadFile.type === "image/webp" ? "webp" : "jpg";
+      const path = `${companyId}/technical/evidence/${crypto.randomUUID()}.${ext}`;
+      const { error: uploadErr } = await supabase.storage.from("reports").upload(path, uploadFile, { contentType: uploadFile.type });
+      if (uploadErr) return null;
+
+      const { data: signed, error: signErr } = await supabase.storage
+        .from("reports")
+        .createSignedUrl(path, 60 * 60 * 24 * 365);
+      if (signErr || !signed?.signedUrl) return null;
+
+      return signed.signedUrl;
+    } catch {
+      return null;
+    }
+  };
+
   // Evidence photos used to travel as raw Files inside the Server Action's
   // FormData, which broke in two independent ways in production: Vercel
   // caps a serverless function's request body well below the 8 MB/file this
@@ -194,10 +244,27 @@ function EvidencePicker({
   // Server Action. Offline, there is no server to reach at all yet - the
   // (already compressed) Blob is handed back to the parent, which stores it
   // in IndexedDB and uploads it later at sync time (lib/offline/sync.ts).
+  //
+  // CAUSA RAÍZ confirmada de "sin conexión, cargar las fotos no funciona":
+  // esta función elegía entre subir y guardar en el dispositivo mirando SOLO
+  // el prop `offline`, que viene de un chequeo de salud que se repite cada 20
+  // segundos (lib/offline/connectivity.ts). En obra el caso normal no es
+  // "la app sabe que no hay red", es "la app cree que sí la hay": acaba de
+  // perder señal y faltan hasta 20 s para notarlo, o el chequeo (un GET
+  // diminuto) pasa pero subir ~200 KB de foto no. En ese estado se tomaba la
+  // rama en línea, la subida fallaba, y el catch borraba la vista previa y
+  // pedía "Intenta de nuevo" - con mala señal, el reintento falla igual. La
+  // foto se perdía y todo el sistema offline quedaba sin usarse, porque solo
+  // era alcanzable si la app ya había detectado la desconexión ANTES de que
+  // la persona eligiera la foto. Ahora un fallo de red nunca descarta la
+  // foto: se reintenta una vez y, si tampoco, se guarda en el dispositivo y
+  // entra a la cola, el mismo camino que ya existía para el modo sin
+  // conexión.
   const handleSelect = async (event: React.ChangeEvent<HTMLInputElement>) => {
     const file = event.target.files?.[0];
     if (!file) return;
     setUploadError(null);
+    setSavedLocally(false);
     const validationError = validate(file);
     if (validationError) {
       setUploadError(validationError);
@@ -206,37 +273,32 @@ function EvidencePicker({
     }
 
     setPreview(URL.createObjectURL(file));
-
-    if (offline) {
-      setUploading(true);
-      onUploadStateChange(true);
-      try {
-        const compressed = await compressImageForUpload(file);
-        await onLocalFile(compressed);
-      } finally {
-        setUploading(false);
-        onUploadStateChange(false);
-      }
-      return;
-    }
-
     setUploading(true);
     onUploadStateChange(true);
+
     try {
       const uploadFile = await compressImageForUpload(file);
-      const ext = uploadFile.type === "image/png" ? "png" : uploadFile.type === "image/webp" ? "webp" : "jpg";
-      const path = `${companyId}/technical/evidence/${crypto.randomUUID()}.${ext}`;
-      const { error: uploadErr } = await supabase.storage.from("reports").upload(path, uploadFile, { contentType: uploadFile.type });
-      if (uploadErr) throw uploadErr;
 
-      const { data: signed, error: signErr } = await supabase.storage
-        .from("reports")
-        .createSignedUrl(path, 60 * 60 * 24 * 365);
-      if (signErr || !signed?.signedUrl) throw signErr || new Error("No se pudo generar el enlace.");
+      // Sin conexión conocida: ni se intenta la subida, va directo al
+      // dispositivo.
+      if (!offline) {
+        const url = (await uploadToStorage(uploadFile)) || (await uploadToStorage(uploadFile));
+        if (url) {
+          onUploaded(url);
+          return;
+        }
+      }
 
-      onUploaded(signed.signedUrl);
+      await onLocalFile(uploadFile);
+      setSavedLocally(true);
     } catch {
-      setUploadError("No se pudo subir la imagen. Intenta de nuevo.");
+      // Acá solo se llega si NO se pudo guardar la foto en el dispositivo
+      // (sin espacio en IndexedDB, almacenamiento bloqueado por el
+      // navegador). Antes este caso era silencioso en la rama sin conexión:
+      // la vista previa seguía puesta y el aviso decía "Guardada en este
+      // dispositivo" aunque no se hubiera guardado nada, y al generar el
+      // informe la foto desaparecía sin explicación.
+      setUploadError("No se pudo guardar la foto en este dispositivo. Libera espacio e intenta de nuevo.");
       setPreview(null);
     } finally {
       setUploading(false);
@@ -245,6 +307,7 @@ function EvidencePicker({
   };
 
   const displayUrl = preview || initialUrl || null;
+  const pendingOnDevice = savedLocally || (offline && Boolean(displayUrl));
 
   return (
     <div className="space-y-2">
@@ -268,7 +331,7 @@ function EvidencePicker({
             onChange={handleSelect}
           />
         </label>
-        {offline && displayUrl ? (
+        {pendingOnDevice && displayUrl ? (
           <p className="mt-1 flex items-center gap-1 text-xs text-amber-700">
             <CloudOff className="h-3 w-3" /> Guardada en este dispositivo - se subirá al volver la conexión.
           </p>
@@ -331,7 +394,7 @@ export function TechnicalReportForm({ companyId, editReportId }: Props) {
   const draftIdRef = useRef<string>(crypto.randomUUID());
   const supabase = createClient();
   const { isOnline } = useConnectivity();
-  const { scopeKey } = useOffline();
+  const { scopeKey, syncNow } = useOffline();
 
   useEffect(() => {
     const loadMaintenances = async () => {
@@ -743,6 +806,17 @@ export function TechnicalReportForm({ companyId, editReportId }: Props) {
         setIsLoading(false);
         return;
       }
+      // Misma razón: una corrección no pasa por la cola, así que una foto
+      // que quedó guardada en el dispositivo (subida fallida, ver
+      // handleSelect) no tiene quién la suba. Enviar así corregiría el
+      // informe SIN esa foto y sin avisar - mejor detenerse y decirlo.
+      if (photosToSubmit.some((photo) => photo.pendingLocal)) {
+        setError(
+          "Una o más fotos no se pudieron subir todavía. Espera a tener mejor señal y vuelve a seleccionarlas antes de corregir el informe."
+        );
+        setIsLoading(false);
+        return;
+      }
       try {
         const result = await updateTechnicalReport(editReportId as string, formData);
         if (result.success) {
@@ -758,7 +832,10 @@ export function TechnicalReportForm({ companyId, editReportId }: Props) {
       return;
     }
 
-    if (!isOnline) {
+    // El informe pasa por la cola no solo cuando la app sabe que está sin
+    // conexión, sino siempre que alguna foto haya quedado guardada en el
+    // dispositivo - la regla y su porqué están en requiresOfflineQueue().
+    if (requiresOfflineQueue(photosToSubmit, isOnline)) {
       try {
         const db = getOfflineDb(scopeKey);
         // Renombra cada Blob pendiente a su índice final evidenceUrl_<n> -
@@ -801,7 +878,9 @@ export function TechnicalReportForm({ companyId, editReportId }: Props) {
 
         const pendingPhotoCount = photosToSubmit.filter((p) => p.pendingLocal).length;
         setMessage(
-          `Guardado sin conexión. ${pendingPhotoCount > 0 ? `${pendingPhotoCount} foto(s) y ` : ""}el informe se generarán automáticamente cuando vuelva Internet.`
+          isOnline
+            ? `Guardado en este dispositivo: ${pendingPhotoCount} foto(s) no se pudieron subir ahora. El informe se generará solo en cuanto la conexión aguante, sin que tengas que repetir nada.`
+            : `Guardado sin conexión. ${pendingPhotoCount > 0 ? `${pendingPhotoCount} foto(s) y ` : ""}el informe se generarán automáticamente cuando vuelva Internet.`
         );
         draftIdRef.current = crypto.randomUUID();
         setFormState(emptyFormState);
@@ -810,6 +889,13 @@ export function TechnicalReportForm({ companyId, editReportId }: Props) {
         setSignatureRestore({});
         setFormResetCounter((n) => n + 1);
         formRef.current?.reset();
+        // Si la app cree que hay conexión (una subida que falló por señal
+        // débil, no una desconexión real), no hay por qué esperar a la
+        // próxima transición offline->online para vaciar la cola: se intenta
+        // de inmediato. Sin await - el formulario ya quedó limpio y el
+        // usuario no debe quedarse mirando un botón bloqueado mientras se
+        // reintenta una subida que quizá vuelva a fallar.
+        if (isOnline) void syncNow();
       } catch {
         setError("No se pudo guardar el informe sin conexión en este dispositivo.");
       } finally {

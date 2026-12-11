@@ -76,3 +76,23 @@ export function hasPendingEvidenceUploads(photos: EvidencePhotoSubmissionState[]
 export function selectEvidencePhotosToSubmit<T extends EvidencePhotoSubmissionState>(photos: T[]): T[] {
   return photos.filter((photo) => photo.url || photo.pendingLocal);
 }
+
+// ¿Este informe tiene que pasar por la cola de sincronización en vez de
+// enviarse directo al servidor?
+//
+// Hasta ahora la respuesta era solo "sí si la app se sabe sin conexión", y
+// eso dejaba un hueco por el que se perdían fotos en silencio. Una foto puede
+// terminar guardada en el dispositivo aunque la app CREA que hay conexión:
+// la subida al bucket falla por señal débil y, en vez de descartar la foto,
+// EvidencePicker la guarda localmente (ver components/technical-report-form
+// .tsx, handleSelect). Si en ese estado el informe se enviara por la rama en
+// línea, generateTechnicalReport recibiría ese item sin `evidenceUrl_<n>` y
+// lo descartaría: informe generado sin esa foto, sin ningún error visible -
+// el mismo desenlace que hasPendingEvidenceUploads() ya existe para evitar.
+//
+// Vive acá, junto a las otras dos reglas de envío, para poder probarla sin
+// React ni DOM.
+export function requiresOfflineQueue(photos: EvidencePhotoSubmissionState[], isOnline: boolean): boolean {
+  if (!isOnline) return true;
+  return photos.some((photo) => photo.pendingLocal);
+}

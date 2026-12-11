@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   hasPendingEvidenceUploads,
   normalizeEvidenceItems,
+  requiresOfflineQueue,
   selectEvidencePhotosToSubmit,
   type EvidencePhotoSubmissionState,
 } from "@/lib/reports/technical-evidence";
@@ -149,5 +150,32 @@ describe("selectEvidencePhotosToSubmit", () => {
   it("conserva el resto de los campos de cada foto (no solo url)", () => {
     const photos = [{ url: "https://x/1.jpg", title: "Panel eléctrico", type: "EVIDENCE" as const }];
     expect(selectEvidencePhotosToSubmit(photos)).toEqual(photos);
+  });
+});
+
+// Hueco real por el que se perdían fotos: la app se creía en línea, la subida
+// al bucket fallaba por señal débil y la foto quedaba guardada solo en el
+// dispositivo. Enviar ese informe por la rama en línea lo generaba sin esa
+// foto y sin avisar.
+describe("requiresOfflineQueue", () => {
+  it("sin conexión -> siempre por la cola", () => {
+    expect(requiresOfflineQueue([], false)).toBe(true);
+  });
+
+  it("en línea y todas las fotos ya subidas -> envío directo", () => {
+    const photos: EvidencePhotoSubmissionState[] = [{ url: "https://x/1.jpg" }, { url: "https://x/2.jpg" }];
+    expect(requiresOfflineQueue(photos, true)).toBe(false);
+  });
+
+  it("en línea pero una foto quedó guardada en el dispositivo -> por la cola", () => {
+    const photos: EvidencePhotoSubmissionState[] = [
+      { url: "https://x/1.jpg" },
+      { url: "blob:local", pendingLocal: true },
+    ];
+    expect(requiresOfflineQueue(photos, true)).toBe(true);
+  });
+
+  it("en línea y sin fotos -> envío directo", () => {
+    expect(requiresOfflineQueue([], true)).toBe(false);
   });
 });

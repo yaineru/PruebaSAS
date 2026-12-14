@@ -61,3 +61,42 @@ describe("técnicoReportActivityType (incorporación de montaje/realce para Prog
     }
   });
 });
+
+// Segunda tanda: un informe de traslado no encajaba en ninguna opción y quien
+// lo llenaba no tenía qué poner en "Tipo de actividad". Misma regla que la
+// tanda anterior: van al catálogo de informes técnicos (texto libre en
+// report_metadata), NUNCA al de mantenimientos, que está atado 1:1 al enum
+// `maintenance_type` de Postgres y rechazaría estos valores en el insert.
+describe("technicalReportActivityType (traslados)", () => {
+  const traslados = [
+    { value: "TOWER_CRANE_RELOCATION", label: "Traslado de torre grúa", alias: "traslado torre grua" },
+    { value: "WINCH_RELOCATION", label: "Traslado de malacate", alias: "traslado malacate" },
+    { value: "EQUIPMENT_RELOCATION", label: "Traslado de equipo", alias: "traslado" },
+  ];
+
+  it("ofrece los tres traslados como tipo de actividad", () => {
+    for (const t of traslados) {
+      expect(ENUM_OPTIONS.technicalReportActivityType.some((o) => o.value === t.value)).toBe(true);
+    }
+  });
+
+  it("no toca el catálogo de mantenimiento", () => {
+    for (const t of traslados) {
+      expect(ENUM_OPTIONS.maintenanceType.some((o) => o.value === t.value)).toBe(false);
+    }
+  });
+
+  it("se resuelven por valor, por label y por alias", () => {
+    for (const t of traslados) {
+      expect(coerceEnumValue("technicalReportActivityType", t.value)).toBe(t.value);
+      expect(coerceEnumValue("technicalReportActivityType", t.label)).toBe(t.value);
+      expect(coerceEnumValue("technicalReportActivityType", t.alias)).toBe(t.value);
+      expect(getEnumLabel("technicalReportActivityType", t.value)).toBe(t.label);
+    }
+  });
+
+  it("sigue sin haber valores duplicados tras agregarlos", () => {
+    const values = ENUM_OPTIONS.technicalReportActivityType.map((o) => o.value);
+    expect(new Set(values).size).toBe(values.length);
+  });
+});

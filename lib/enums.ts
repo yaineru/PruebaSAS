@@ -50,7 +50,14 @@ export const ENUM_OPTIONS = {
     { value: "TOWER_CRANE_RAISE", label: "Realce de torre grúa", aliases: ["realce de torre grua", "realce torre grua"] },
     { value: "WINCH_RAISE", label: "Realce de malacate", aliases: ["realce de malacate", "realce malacate"] },
     { value: "WINCH_ASSEMBLY", label: "Montaje de malacate", aliases: ["montaje de malacate", "montaje malacate"] },
-    { value: "TOWER_CRANE_ASSEMBLY", label: "Montaje de torre grúa", aliases: ["montaje de torre grua", "montaje torre grua"] }
+    { value: "TOWER_CRANE_ASSEMBLY", label: "Montaje de torre grúa", aliases: ["montaje de torre grua", "montaje torre grua"] },
+    // Traslados, pedidos después de montaje/realce: un informe de traslado no
+    // encajaba en ninguna de las opciones y quien lo llenaba no tenía qué
+    // poner en "Tipo de actividad". "Traslado de equipo" queda al final a
+    // propósito, para el equipo que no es ni torre grúa ni malacate.
+    { value: "TOWER_CRANE_RELOCATION", label: "Traslado de torre grúa", aliases: ["traslado de torre grua", "traslado torre grua"] },
+    { value: "WINCH_RELOCATION", label: "Traslado de malacate", aliases: ["traslado de malacate", "traslado malacate"] },
+    { value: "EQUIPMENT_RELOCATION", label: "Traslado de equipo", aliases: ["traslado de equipo", "traslado equipo", "traslado"] }
   ],
   maintenanceStatus: [
     { value: "PENDING", label: "Pendiente", aliases: ["pendiente", "pending"] },

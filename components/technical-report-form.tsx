@@ -21,6 +21,7 @@ import { useOffline } from "@/components/offline-provider";
 import { getOfflineDb, type QueueFile } from "@/lib/offline/db";
 import {
   hasPendingEvidenceUploads,
+  MAX_EVIDENCE_ITEMS,
   requiresOfflineQueue,
   selectEvidencePhotosToSubmit,
 } from "@/lib/reports/technical-evidence";
@@ -84,10 +85,15 @@ const EVIDENCE_TYPE_LABELS: Record<EvidenceType, string> = {
 // este número protege es la memoria del dispositivo al decodificar la imagen
 // (createImageBitmap), no el espacio en el servidor.
 const MAX_EVIDENCE_MB = 25;
-// Antes eran "6 pares" (Antes+Después) = 12 fotos como tope real. Ahora que
-// cada foto es independiente (no forma parejas), el tope se expresa
-// directamente en fotos individuales mantiene el mismo máximo real de 12.
-const MAX_EVIDENCE_ITEMS = 12;
+// El tope de fotos (MAX_EVIDENCE_ITEMS) se importa de
+// @/lib/reports/technical-evidence, el mismo número que usa la Server Action
+// para recortar `evidenceCount`. Subirlo a 24 es seguro: las fotos se
+// resuelven en paralelo al armar el PDF (Promise.all en
+// lib/reports/generators.ts), así que 24 no tarda el doble que 12, y la
+// sección de evidencia ya pagina sola de a dos fotos por fila. Lo que sí
+// crece es el peso: cada foto suma ~175 KB entre lo que se guarda y lo que
+// va dentro del PDF, así que un informe de 24 fotos pesa ~4,7 MB contra los
+// ~1,6 MB de uno de 12.
 
 const TEXT_FIELD_NAMES = [
   "reportDate",
@@ -1174,6 +1180,21 @@ export function TechnicalReportForm({ companyId, editReportId }: Props) {
                     Agrega las fotos que necesites y marca cada una como Antes, Después o Evidencia. No es obligatorio
                     formar parejas Antes/Después.
                   </p>
+                  {/* Antes, al llegar al tope el botón simplemente se
+                      deshabilitaba sin decir por qué - parecía que la página
+                      se hubiera trabado. Se muestra solo cuando ya hay fotos
+                      para no gastar espacio en la pantalla vacía. */}
+                  {evidencePhotos.length > 0 ? (
+                    <p
+                      className={`mt-1 text-xs ${
+                        evidencePhotos.length >= MAX_EVIDENCE_ITEMS ? "font-medium text-amber-700" : "text-muted-foreground"
+                      }`}
+                    >
+                      {evidencePhotos.length >= MAX_EVIDENCE_ITEMS
+                        ? `Llegaste al máximo de ${MAX_EVIDENCE_ITEMS} fotos por informe.`
+                        : `${evidencePhotos.length} de ${MAX_EVIDENCE_ITEMS} fotos.`}
+                    </p>
+                  ) : null}
                 </div>
                 <Button type="button" size="sm" variant="outline" onClick={addEvidencePhoto} disabled={evidencePhotos.length >= MAX_EVIDENCE_ITEMS}>
                   <Plus className="mr-1 h-3.5 w-3.5" /> Agregar foto

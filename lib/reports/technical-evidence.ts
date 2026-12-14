@@ -96,3 +96,21 @@ export function requiresOfflineQueue(photos: EvidencePhotoSubmissionState[], isO
   if (!isOnline) return true;
   return photos.some((photo) => photo.pendingLocal);
 }
+
+// Tope de fotos de evidencia por informe técnico.
+//
+// Vive acá, y no en cada lado, porque lo necesitan dos módulos que no pueden
+// compartir una constante de otro modo: el formulario (deja de ofrecer
+// "Agregar foto" al llegar al tope) y la Server Action que genera el informe
+// (recorta `evidenceCount` con este número). lib/actions/technical-reports.ts
+// es un archivo "use server", así que no puede EXPORTAR una constante -
+// todo lo que exporta debe ser una función async -, pero sí puede importarla.
+//
+// Que fueran dos números sueltos era una trampa: si el del formulario
+// quedaba por encima del de la acción, las fotos sobrantes se descartaban en
+// silencio al generar el informe - la persona las veía en pantalla y no
+// salían en el PDF.
+//
+// 24 a pedido de la usuaria. No era un capricho: de los 51 informes reales,
+// 14 llegaron exactamente a 12, el tope anterior.
+export const MAX_EVIDENCE_ITEMS = 24;

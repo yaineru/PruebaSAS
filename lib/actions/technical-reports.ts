@@ -7,6 +7,10 @@ import { getTenantContext } from '@/lib/tenant';
 import { assertSameOrigin, assertRateLimit, sanitizeText } from '@/lib/security';
 import { getEnumLabel } from '@/lib/enums';
 import { generateTechnicalPdf } from '@/lib/reports/generators';
+// El tope de fotos vive en un módulo aparte, compartido con el formulario -
+// este archivo es "use server" y no puede exportar una constante. Ver
+// MAX_EVIDENCE_ITEMS allá para por qué importa que sea un solo número.
+import { MAX_EVIDENCE_ITEMS } from '@/lib/reports/technical-evidence';
 import { trackAnalyticsEvent } from '@/lib/actions/notifications';
 import { formatDateOnly } from '@/lib/utils';
 
@@ -88,11 +92,6 @@ export async function getMaintenanceTechnicalDetails(maintenanceId: string) {
   }
 }
 
-// Antes el tope se expresaba como "6 pares" (Antes+Después) = 12 fotos.
-// Ahora cada foto es independiente (ver components/technical-report-form.tsx
-// y lib/reports/generators.ts), así que el mismo tope real se expresa
-// directamente en fotos individuales.
-const MAX_EVIDENCE_ITEMS = 12;
 const EVIDENCE_TYPES = new Set(['BEFORE', 'AFTER', 'EVIDENCE']);
 
 type TechnicalReportEvidencePayload = Array<{ title?: string; url?: string | null; type: 'BEFORE' | 'AFTER' | 'EVIDENCE' }>;

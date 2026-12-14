@@ -2,6 +2,7 @@ import Link from "next/link";
 import {
   BarChart3,
   Bell,
+  Brush,
   Building2,
   CalendarDays,
   Clock,
@@ -13,6 +14,7 @@ import {
   ShieldCheck
 } from "lucide-react";
 import { signOut } from "@/lib/actions/auth";
+import { brandRootCss, resolveBrandColors } from "@/lib/branding";
 import { getCompanySettings, getVisibleModules } from "@/lib/company-settings";
 import { Button } from "@/components/ui/button";
 import { getTenantContext } from "@/lib/tenant";
@@ -38,14 +40,44 @@ export async function AppShell({ children }: { children: React.ReactNode }) {
     icon: module.icon
   }));
 
+  // Dentro del panel, la marca es la de LA EMPRESA, no la del producto.
+  // "EmpresaOS" se queda donde corresponde - la portada, el ingreso, las
+  // páginas legales, el pie de los correos -, que es lo que se ve antes de
+  // saber a qué empresa pertenece quien mira. Acá adentro ya se sabe.
+  //
+  // Y por eso no se escribe "Progrúas" en el código: esta misma instalación
+  // ya atiende a dos empresas, así que un nombre fijo le pondría la marca de
+  // una encima de la otra. Es el mismo criterio que ya seguían los PDF (ver
+  // DEFAULT_LOGO_PATH en lib/reports/generators.ts).
+  const brandCss = brandRootCss(resolveBrandColors(settings.primaryColor, settings.secondaryColor));
+  const companyName = settings.companyName;
+  const logoUrl = settings.logoUrl;
+
+  const BrandMark = ({ size }: { size: "sm" | "lg" }) => {
+    const box = size === "lg" ? "h-10 w-10" : "h-7 w-7";
+    if (logoUrl) {
+      // object-contain y no object-cover: un logo recortado para llenar un
+      // cuadrado deja de ser el logo de la empresa.
+      // eslint-disable-next-line @next/next/no-img-element
+      return <img src={logoUrl} alt={companyName} className={`${box} shrink-0 rounded-md object-contain`} />;
+    }
+    return (
+      <div className={`${box} flex shrink-0 items-center justify-center rounded-md bg-primary text-primary-foreground`}>
+        <Building2 className={size === "lg" ? "h-5 w-5" : "h-4 w-4"} />
+      </div>
+    );
+  };
+
   return (
     <OfflineProvider authUserId={tenant.authUserId} companyId={tenant.companyId}>
+    {brandCss ? <style dangerouslySetInnerHTML={{ __html: brandCss }} /> : null}
     <div className="min-h-screen bg-background">
       <header className="sticky top-0 z-30 border-b bg-background/95 backdrop-blur lg:hidden">
         <div className="flex h-14 items-center justify-between px-4">
           <div className="flex min-w-0 items-center gap-2">
             <Menu className="h-5 w-5 shrink-0 text-muted-foreground" />
-            <span className="truncate font-semibold">EmpresaOS</span>
+            <BrandMark size="sm" />
+            <span className="truncate font-semibold">{companyName}</span>
           </div>
           <div className="flex items-center gap-1">
             <ConnectivityIndicator />
@@ -73,12 +105,12 @@ export async function AppShell({ children }: { children: React.ReactNode }) {
         <div className="flex h-full flex-col">
           <div className="border-b p-5">
             <Link href="/dashboard" className="flex items-center gap-3">
-              <div className="flex h-10 w-10 items-center justify-center rounded-md bg-primary text-primary-foreground">
-                <Building2 className="h-5 w-5" />
-              </div>
+              <BrandMark size="lg" />
               <div className="min-w-0">
-                <p className="font-semibold">EmpresaOS</p>
-                <p className="truncate text-sm text-muted-foreground">{settings.companyName}</p>
+                <p className="truncate font-semibold" title={companyName}>
+                  {companyName}
+                </p>
+                <p className="truncate text-sm text-muted-foreground">{settings.assetLabel} y operación</p>
               </div>
             </Link>
             <div className="mt-3">
@@ -101,6 +133,13 @@ export async function AppShell({ children }: { children: React.ReactNode }) {
             ))}
             {tenant.role === "ADMIN" ? (
               <>
+                <Link
+                  className="flex items-center gap-3 rounded-md px-3 py-2 text-sm font-medium hover:bg-muted"
+                  href="/settings/marca"
+                >
+                  <Brush className="h-4 w-4 shrink-0 text-muted-foreground" />
+                  Marca de la empresa
+                </Link>
                 <Link
                   className="flex items-center gap-3 rounded-md px-3 py-2 text-sm font-medium hover:bg-muted"
                   href="/admin/report-templates"
